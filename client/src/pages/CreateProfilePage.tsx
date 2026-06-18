@@ -1,12 +1,13 @@
 import { useRef, useState, type FormEvent, type ChangeEvent } from 'react';
 import { CarnetCard } from '../components/CarnetCard';
+import { NfcDiagnostics } from '../components/NfcDiagnostics';
 import {
+  beginNfcReadOnce,
+  beginNfcWrite,
   createCarnetLocal,
   getNfcPayloadSize,
   isNfcSupported,
   NFC_MAX_BYTES,
-  readNfcTagOnce,
-  writeNfcTag,
 } from '../utils/nfc';
 import type { Carnet } from '../types/carnet';
 
@@ -29,6 +30,7 @@ export function CreateProfilePage() {
   const [nfcMessage, setNfcMessage] = useState<string | null>(null);
   const [carnet, setCarnet] = useState<Carnet | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const carnetRef = useRef<Carnet | null>(null);
 
   const handleChange = (e: ChangeEvent<HTMLInputElement>) => {
     setForm((prev) => ({ ...prev, [e.target.name]: e.target.value }));
@@ -37,7 +39,6 @@ export function CreateProfilePage() {
   const handlePhoto = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-
     const reader = new FileReader();
     reader.onload = () => setFoto(reader.result as string);
     reader.readAsDataURL(file);
@@ -53,11 +54,10 @@ export function CreateProfilePage() {
       const created = createCarnetLocal({ ...form, foto: foto ?? undefined });
       const size = getNfcPayloadSize(created);
       if (size > NFC_MAX_BYTES) {
-        setError(
-          `El carnet ocupa ${size} bytes y no cabe en una etiqueta NFC estándar (máx. ~${NFC_MAX_BYTES}). Acorta empresa o cargo.`
-        );
+        setError(`Carnet demasiado grande (${size} bytes). Acorta empresa o cargo.`);
         return;
       }
+      carnetRef.current = created;
       setCarnet(created);
       setForm(emptyForm);
       setFoto(null);
@@ -69,48 +69,58 @@ export function CreateProfilePage() {
     }
   };
 
-  const handleWriteNfc = async () => {
-    if (!carnet) return;
+  const handleWriteNfc = () => {
+    const current = carnetRef.current ?? carnet;
+    if (!current) return;
 
     setNfcLoading(true);
-    setNfcMessage(null);
+    setNfcMessage('Acerca la etiqueta vacía al móvil...');
     setError(null);
 
-    try {
-      await writeNfcTag(carnet);
-      setNfcMessage(
-        '¡Etiqueta grabada! Pulsa "Verificar lectura" o ve a Leer NFC en otro móvil.'
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudo escribir en NFC');
-    } finally {
-      setNfcLoading(false);
-    }
+    beginNfcWrite(
+      current,
+      () => {
+        setNfcLoading(false);
+        setNfcMessage('¡Grabado! Pulsa Verificar lectura para comprobar.');
+      },
+      (msg) => {
+        setNfcLoading(false);
+        setError(msg);
+        setNfcMessage(null);
+      }
+    );
   };
 
-  const handleVerifyRead = async () => {
+  const handleVerifyRead = () => {
     setVerifyLoading(true);
+    setNfcMessage('NFC activo — acerca la etiqueta grabada...');
     setError(null);
-    setNfcMessage(null);
 
-    try {
-      setNfcMessage('Acerca la etiqueta que acabas de grabar...');
-      const result = await readNfcTagOnce();
-      if (result.carnet) {
-        setNfcMessage(`Verificación OK: se leyó ${result.carnet.nombre} ${result.carnet.apellido}`);
-      } else {
-        setError(
-          `La etiqueta respondió pero sin carnet válido. Datos: ${result.rawTexts.join(' | ') || 'vacío'}`
-        );
+    beginNfcReadOnce(
+      (result) => {
+        setVerifyLoading(false);
+        if (result.carnet) {
+          setNfcMessage(`Verificación OK: ${result.carnet.nombre} ${result.carnet.apellido}`);
+        } else {
+          setError(
+            `Etiqueta detectada pero sin carnet válido: ${result.rawTexts.join(' | ') || 'vacío'}`
+          );
+          setNfcMessage(null);
+        }
+      },
+      (msg) => {
+        setVerifyLoading(false);
+        setError(msg);
+        setNfcMessage(null);
+      },
+      () => {
+        setNfcMessage('NFC activo — acerca la etiqueta grabada...');
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Falló la verificación');
-    } finally {
-      setVerifyLoading(false);
-    }
+    );
   };
 
   const handleNewProfile = () => {
+    carnetRef.current = null;
     setCarnet(null);
     setNfcMessage(null);
     setError(null);
@@ -122,8 +132,10 @@ export function CreateProfilePage() {
     <section className="page create-page">
       <div className="page-header">
         <h1>Crear perfil de usuario</h1>
-        <p>Completa los datos y graba el carnet directamente en una etiqueta NFC.</p>
+        <p>Genera el carnet y grábalo en una etiqueta NFC.</p>
       </div>
+
+      <NfcDiagnostics />
 
       <div className="create-layout">
         {!carnet ? (
@@ -131,114 +143,57 @@ export function CreateProfilePage() {
             <div className="form-grid">
               <label>
                 Nombre *
-                <input
-                  name="nombre"
-                  value={form.nombre}
-                  onChange={handleChange}
-                  required
-                  placeholder="María"
-                />
+                <input name="nombre" value={form.nombre} onChange={handleChange} required placeholder="María" />
               </label>
               <label>
                 Apellido *
-                <input
-                  name="apellido"
-                  value={form.apellido}
-                  onChange={handleChange}
-                  required
-                  placeholder="García"
-                />
+                <input name="apellido" value={form.apellido} onChange={handleChange} required placeholder="García" />
               </label>
               <label className="full-width">
                 Email *
-                <input
-                  name="email"
-                  type="email"
-                  value={form.email}
-                  onChange={handleChange}
-                  required
-                  placeholder="maria@empresa.com"
-                />
+                <input name="email" type="email" value={form.email} onChange={handleChange} required placeholder="maria@empresa.com" />
               </label>
               <label>
                 Teléfono
-                <input
-                  name="telefono"
-                  value={form.telefono}
-                  onChange={handleChange}
-                  placeholder="+34 600 000 000"
-                />
+                <input name="telefono" value={form.telefono} onChange={handleChange} placeholder="+34 600 000 000" />
               </label>
               <label>
                 Empresa
-                <input
-                  name="empresa"
-                  value={form.empresa}
-                  onChange={handleChange}
-                  placeholder="Acme S.L."
-                />
+                <input name="empresa" value={form.empresa} onChange={handleChange} placeholder="Acme" />
               </label>
               <label className="full-width">
                 Cargo
-                <input
-                  name="cargo"
-                  value={form.cargo}
-                  onChange={handleChange}
-                  placeholder="Desarrolladora senior"
-                />
+                <input name="cargo" value={form.cargo} onChange={handleChange} placeholder="Analista" />
               </label>
               <label className="full-width">
-                Foto de perfil (solo en pantalla, no se graba en NFC)
+                Foto (solo pantalla, no va al NFC)
                 <input ref={fileRef} type="file" accept="image/*" onChange={handlePhoto} />
               </label>
             </div>
-
             {error && <p className="message error">{error}</p>}
-
             <button type="submit" className="btn btn-primary" disabled={loading}>
-              {loading ? 'Generando carnet...' : 'Generar carnet virtual'}
+              {loading ? 'Generando...' : 'Generar carnet virtual'}
             </button>
           </form>
         ) : (
           <div className="success-panel card-panel">
-            <div className="success-header">
-              <h2>¡Carnet listo!</h2>
-              <p>Graba estos datos en una etiqueta NFC. No se usa base de datos: todo va en la etiqueta.</p>
-            </div>
-
+            <h2>¡Carnet listo!</h2>
             <CarnetCard carnet={carnet} showId />
-
-            <p className="message info">
-              Tamaño en NFC: {payloadSize} / {NFC_MAX_BYTES} bytes
-            </p>
+            <p className="message info">Tamaño NFC: {payloadSize} / {NFC_MAX_BYTES} bytes</p>
 
             <div className="nfc-actions">
               {isNfcSupported() ? (
                 <>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={handleWriteNfc}
-                    disabled={nfcLoading || verifyLoading}
-                  >
-                    {nfcLoading ? 'Acerca la etiqueta para grabar...' : 'Escribir en etiqueta NFC'}
+                  <button type="button" className="btn btn-primary" onClick={handleWriteNfc} disabled={nfcLoading || verifyLoading}>
+                    {nfcLoading ? 'Esperando etiqueta para grabar...' : '1. Escribir en etiqueta NFC'}
                   </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={handleVerifyRead}
-                    disabled={nfcLoading || verifyLoading}
-                  >
-                    {verifyLoading ? 'Acerca la etiqueta para verificar...' : 'Verificar lectura ahora'}
+                  <button type="button" className="btn btn-secondary" onClick={handleVerifyRead} disabled={nfcLoading || verifyLoading}>
+                    {verifyLoading ? 'Esperando etiqueta para leer...' : '2. Verificar lectura'}
                   </button>
                 </>
               ) : (
-                <p className="message info">
-                  Web NFC solo funciona en Chrome para Android. Abre esta página en tu móvil Android
-                  para grabar la etiqueta.
-                </p>
+                <p className="message error">Usa Chrome en Android para grabar.</p>
               )}
-
               <button type="button" className="btn btn-secondary" onClick={handleNewProfile}>
                 Crear otro perfil
               </button>
@@ -250,16 +205,13 @@ export function CreateProfilePage() {
         )}
 
         <aside className="info-panel card-panel">
-          <h3>¿Cómo funciona?</h3>
-          <ul>
-            <li>El carnet se genera en el navegador, sin servidor ni base de datos.</li>
-            <li>Al escribir NFC, se graban nombre, email y datos en la etiqueta.</li>
-            <li>Cualquier móvil Android con Chrome puede leer la etiqueta y ver el carnet.</li>
-          </ul>
-          <p className="message info">
-            La foto solo se ve al crear el carnet. Las etiquetas NFC tienen poca capacidad y no
-            guardan imágenes.
-          </p>
+          <h3>Pasos exactos</h3>
+          <ol className="steps-ordered">
+            <li>Genera el carnet.</li>
+            <li>Pulsa <strong>Escribir</strong> y acerca etiqueta NTAG vacía.</li>
+            <li>Pulsa <strong>Verificar</strong> y acerca la misma etiqueta.</li>
+            <li>Si verifica OK, prueba en Leer NFC.</li>
+          </ol>
         </aside>
       </div>
     </section>

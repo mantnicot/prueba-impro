@@ -18,14 +18,17 @@ interface NDEFReadingEvent extends Event {
 interface NDEFWriteOptions {
   records: Array<{
     recordType: string;
-    data: string;
+    data: string | BufferSource;
     mediaType?: string;
   }>;
+  overwrite?: boolean;
 }
 
 declare class NDEFReader extends EventTarget {
+  onreading: ((event: NDEFReadingEvent) => void) | null;
+  onreadingerror: ((event: Event) => void) | null;
   scan(): Promise<void>;
-  write(options: NDEFWriteOptions): Promise<void>;
+  write(options: NDEFWriteOptions & { overwrite?: boolean }): Promise<void>;
   addEventListener(type: 'reading', listener: (event: NDEFReadingEvent) => void): void;
   addEventListener(type: 'readingerror', listener: () => void): void;
   removeEventListener(type: 'reading', listener: (event: NDEFReadingEvent) => void): void;

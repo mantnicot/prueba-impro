@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { CarnetCard } from '../components/CarnetCard';
-import { isNfcSupported, startNfcScanSession } from '../utils/nfc';
+import { NfcDiagnostics } from '../components/NfcDiagnostics';
+import { beginNfcScan, getNfcDiagnostics, isNfcSupported } from '../utils/nfc';
 import type { Carnet } from '../types/carnet';
 
 export function ReadNfcPage() {
@@ -9,9 +10,10 @@ export function ReadNfcPage() {
   const [status, setStatus] = useState<string | null>(null);
   const [carnet, setCarnet] = useState<Carnet | null>(null);
   const [debugInfo, setDebugInfo] = useState<string | null>(null);
+  const [tagDetected, setTagDetected] = useState(false);
   const stopScanRef = useRef<(() => void) | null>(null);
 
-  const handleToggleScan = async () => {
+  const handleToggleScan = () => {
     if (scanning) {
       stopScanRef.current?.();
       stopScanRef.current = null;
@@ -20,14 +22,16 @@ export function ReadNfcPage() {
       return;
     }
 
-    setScanning(true);
     setError(null);
     setCarnet(null);
     setDebugInfo(null);
-    setStatus('Escaneando... Acerca la parte trasera del móvil a la etiqueta NFC.');
+    setTagDetected(false);
+    setStatus('Solicitando NFC...');
 
-    const stop = await startNfcScanSession(
+    // scan() se llama SINCRÓNICAMENTE aquí — crítico para Chrome
+    const stop = beginNfcScan(
       (result) => {
+        setTagDetected(true);
         setDebugInfo(
           `Registros: [${result.recordTypes.join(', ')}] | Datos: ${result.rawTexts.join(' | ') || '(vacío)'}`
         );
@@ -37,33 +41,38 @@ export function ReadNfcPage() {
           stopScanRef.current = null;
           setScanning(false);
           setCarnet(result.carnet);
-          setStatus('Carnet leído correctamente desde la etiqueta NFC.');
+          setStatus('Carnet leído correctamente.');
           setError(null);
+        } else if (result.rawTexts.length > 0) {
+          setError('Etiqueta detectada pero no es un carnet de esta app. Vuelve a grabarla.');
         } else {
-          setError(
-            'Se leyó la etiqueta pero no contiene un carnet de esta app. ¿La grabaste con "Escribir en etiqueta NFC"?'
-          );
+          setError('Etiqueta detectada pero vacía o ilegible.');
         }
       },
       (message) => {
         setError(message);
+        if (!tagDetected) setScanning(false);
+      },
+      () => {
+        setScanning(true);
+        setStatus('NFC activo. Acerca la etiqueta a la parte trasera del móvil.');
       }
     );
 
     stopScanRef.current = stop;
-    if (!stop) {
+    if (!getNfcDiagnostics().canUse) {
       setScanning(false);
     }
   };
-
-  const nfcAvailable = isNfcSupported();
 
   return (
     <section className="page read-page">
       <div className="page-header">
         <h1>Leer carnet NFC</h1>
-        <p>Acerca una etiqueta grabada con esta app y muestra el perfil del titular al instante.</p>
+        <p>Acerca una etiqueta grabada con esta app.</p>
       </div>
+
+      <NfcDiagnostics />
 
       <div className="read-layout">
         <div className="reader-panel card-panel">
@@ -73,42 +82,28 @@ export function ReadNfcPage() {
               <span />
               <span />
             </div>
-            <div className="nfc-scanner__icon">
-              <svg viewBox="0 0 64 64" width="48" height="48" aria-hidden="true">
-                <rect x="8" y="8" width="48" height="48" rx="8" fill="none" stroke="currentColor" strokeWidth="3" />
-                <path d="M20 32h24M32 20v24" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
-              </svg>
-            </div>
+            <div className="nfc-scanner__icon">NFC</div>
           </div>
 
-          {nfcAvailable ? (
+          {isNfcSupported() ? (
             <>
-              <button
-                type="button"
-                className="btn btn-primary full-width"
-                onClick={handleToggleScan}
-              >
+              <button type="button" className="btn btn-primary full-width" onClick={handleToggleScan}>
                 {scanning ? 'Detener escaneo' : 'Iniciar lectura NFC'}
               </button>
               <p className="message info">
-                Pulsa iniciar, <strong>luego</strong> acerca la etiqueta. Mantén el móvil 2–3 segundos
-                quieto sobre la etiqueta.
+                1. Pulsa el botón · 2. Espera &quot;NFC activo&quot; · 3. Acerca la etiqueta 3 seg ·
+                4. Prueba distintas zonas de la parte trasera del móvil
               </p>
             </>
           ) : (
-            <p className="message error">
-              Web NFC no disponible en este navegador. Debes usar <strong>Chrome en Android</strong>.
-              {typeof navigator !== 'undefined' && (
-                <span className="debug-line"> Detectado: {navigator.userAgent.slice(0, 80)}…</span>
-              )}
-            </p>
+            <p className="message error">{getNfcDiagnostics().reason}</p>
           )}
 
-          {status && !error && <p className="message success">{status}</p>}
+          {status && <p className="message success">{status}</p>}
           {error && <p className="message error">{error}</p>}
           {debugInfo && (
-            <details className="debug-panel">
-              <summary>Datos técnicos de la última lectura</summary>
+            <details className="debug-panel" open>
+              <summary>Última detección</summary>
               <code>{debugInfo}</code>
             </details>
           )}
@@ -119,23 +114,15 @@ export function ReadNfcPage() {
             <>
               <h2>Datos del carnet</h2>
               <CarnetCard carnet={carnet} showId />
-              {!carnet.foto && (
-                <p className="message info">
-                  La foto no viaja en la etiqueta NFC; solo se muestran los datos grabados.
-                </p>
-              )}
             </>
           ) : (
             <div className="empty-result card-panel">
               <h2>Sin lectura aún</h2>
-              <p>
-                Escanea una etiqueta NFC creada con esta app. Los datos se leen directamente de la
-                etiqueta, sin base de datos.
-              </p>
               <ul className="tips-list">
-                <li>Activa NFC en Ajustes del móvil.</li>
-                <li>Usa Chrome (no Samsung Internet ni Firefox).</li>
-                <li>La etiqueta debe haberse grabado desde esta misma app.</li>
+                <li>NFC activado en Ajustes → Conexiones.</li>
+                <li>Solo Google Chrome en Android.</li>
+                <li>Etiqueta NTAG (no tarjeta bancaria).</li>
+                <li>Grabar primero desde Crear perfil.</li>
               </ul>
             </div>
           )}

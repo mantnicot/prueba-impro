@@ -549,6 +549,39 @@ input {
   opacity: 0.85;
 }
 
+.nfc-diagnostics {
+  margin-bottom: 1rem;
+  padding: 0.85rem 1rem;
+  border-radius: 12px;
+  font-size: 0.92rem;
+}
+
+.nfc-diagnostics.ok {
+  background: rgba(52, 211, 153, 0.12);
+  border: 1px solid rgba(52, 211, 153, 0.3);
+}
+
+.nfc-diagnostics.fail {
+  background: rgba(248, 113, 113, 0.12);
+  border: 1px solid rgba(248, 113, 113, 0.3);
+}
+
+.nfc-diagnostics ul {
+  margin: 0.5rem 0 0;
+  padding-left: 1.2rem;
+  color: var(--muted);
+}
+
+.steps-ordered {
+  margin: 0;
+  padding-left: 1.2rem;
+  color: var(--muted);
+}
+
+.steps-ordered li + li {
+  margin-top: 0.5rem;
+}
+
 @media (max-width: 900px) {
   .create-layout,
   .read-layout {

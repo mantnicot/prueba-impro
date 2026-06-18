@@ -1,5 +1,4 @@
 export const NFC_PREFIX = 'nfc-carnet:';
-export const NFC_MIME_TYPE = 'text/plain';
 
 /** Máximo recomendado para etiquetas NTAG213/215 (sin foto en la etiqueta). */
 export const NFC_MAX_BYTES = 480;
@@ -32,7 +31,16 @@ export interface NfcReadResult {
   recordTypes: string[];
 }
 
-/** Formato compacto que se graba en la etiqueta NFC. */
+export interface NfcDiagnostics {
+  secureContext: boolean;
+  hasNdefReader: boolean;
+  isAndroid: boolean;
+  isChrome: boolean;
+  canUse: boolean;
+  reason: string;
+  userAgent: string;
+}
+
 interface CompactCarnet {
   id: string;
   n: string;
@@ -81,7 +89,6 @@ function recordToBytes(data: BufferSource | undefined): Uint8Array {
   return new Uint8Array(0);
 }
 
-/** Decodifica un registro NDEF (text, mime o url) a string legible. */
 export function decodeNdefRecord(record: NDEFRecord): string {
   const bytes = recordToBytes(record.data);
   if (bytes.length === 0) return '';
@@ -89,7 +96,6 @@ export function decodeNdefRecord(record: NDEFRecord): string {
   const encoding = record.encoding || 'utf-8';
 
   if (record.recordType === 'text') {
-    // Los registros text NDEF incluyen: [status][idioma][texto]
     const langLength = bytes[0] & 0x3f;
     const textStart = 1 + langLength;
     if (textStart < bytes.length) {
@@ -98,15 +104,44 @@ export function decodeNdefRecord(record: NDEFRecord): string {
   }
 
   if (record.recordType === 'url') {
-    // Primer byte es prefix code (0x00 = sin prefijo)
     const prefixCode = bytes[0];
     const prefixes = ['', 'http://www.', 'https://www.', 'http://', 'https://'];
     const prefix = prefixes[prefixCode] ?? '';
-    const rest = new TextDecoder(encoding).decode(bytes.subarray(1));
-    return prefix + rest;
+    return prefix + new TextDecoder(encoding).decode(bytes.subarray(1));
   }
 
   return new TextDecoder(encoding).decode(bytes);
+}
+
+export function getNfcDiagnostics(): NfcDiagnostics {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  const secureContext = typeof window !== 'undefined' && window.isSecureContext;
+  const hasNdefReader = typeof window !== 'undefined' && 'NDEFReader' in window;
+  const isAndroid = /Android/i.test(ua);
+  const isChrome = /Chrome\//i.test(ua) && !/Edg/i.test(ua) && !/OPR/i.test(ua);
+
+  let reason = 'Listo para usar NFC';
+  let canUse = true;
+
+  if (!secureContext) {
+    canUse = false;
+    reason = 'Requiere HTTPS (abre la URL de Vercel, no un archivo local)';
+  } else if (!isAndroid) {
+    canUse = false;
+    reason = 'Web NFC solo funciona en Android (iPhone no soportado)';
+  } else if (!isChrome) {
+    canUse = false;
+    reason = 'Abre la app con Google Chrome (no Samsung Internet ni Firefox)';
+  } else if (!hasNdefReader) {
+    canUse = false;
+    reason = 'Este Chrome no tiene Web NFC. Actualiza Chrome desde Play Store';
+  }
+
+  return { secureContext, hasNdefReader, isAndroid, isChrome, canUse, reason, userAgent: ua };
+}
+
+export function isNfcSupported(): boolean {
+  return getNfcDiagnostics().canUse;
 }
 
 export function createCarnetLocal(payload: CreateCarnetPayload): Carnet {
@@ -128,14 +163,10 @@ export function encodeNfcPayload(carnet: Carnet): string {
 }
 
 export function parseNfcPayload(raw: string): Carnet | null {
-  const text = raw.trim();
-
-  // Buscar el prefijo aunque haya bytes basura delante (común en registros text mal decodificados)
-  const prefixIndex = text.indexOf(NFC_PREFIX);
+  const prefixIndex = raw.indexOf(NFC_PREFIX);
   if (prefixIndex === -1) return null;
 
-  const payload = text.slice(prefixIndex);
-
+  const payload = raw.slice(prefixIndex);
   try {
     const data = JSON.parse(payload.slice(NFC_PREFIX.length)) as CompactCarnet;
     if (!data.id || !data.n || !data.a || !data.e) return null;
@@ -155,9 +186,7 @@ export function parseNfcMessage(message: NDEFMessage): NfcReadResult {
     if (text) rawTexts.push(text);
 
     const carnet = parseNfcPayload(text);
-    if (carnet) {
-      return { carnet, rawTexts, recordTypes };
-    }
+    if (carnet) return { carnet, rawTexts, recordTypes };
   }
 
   return { carnet: null, rawTexts, recordTypes };
@@ -167,108 +196,98 @@ export function getNfcPayloadSize(carnet: Carnet): number {
   return new TextEncoder().encode(encodeNfcPayload(carnet)).length;
 }
 
-export function isNfcSupported(): boolean {
-  return typeof window !== 'undefined' && 'NDEFReader' in window;
+function buildWriteRecords(payload: string) {
+  return [{ recordType: 'text' as const, data: payload }];
 }
 
-export async function writeNfcTag(carnet: Carnet): Promise<void> {
-  if (!isNfcSupported()) {
-    throw new Error('Web NFC no está disponible en este dispositivo o navegador.');
+/**
+ * IMPORTANTE: debe llamarse de forma SÍNCRONA dentro del onClick del botón.
+ * Chrome pierde el permiso si hay await/setState antes de scan() o write().
+ */
+export function beginNfcWrite(
+  carnet: Carnet,
+  onSuccess: () => void,
+  onError: (message: string) => void
+): void {
+  const check = getNfcDiagnostics();
+  if (!check.canUse) {
+    onError(check.reason);
+    return;
   }
 
   const payload = encodeNfcPayload(carnet);
   const size = new TextEncoder().encode(payload).length;
   if (size > NFC_MAX_BYTES) {
-    throw new Error(
-      `Los datos son demasiado grandes para la etiqueta (${size} bytes). Reduce empresa o cargo.`
-    );
+    onError(`Datos demasiado grandes (${size} bytes). Acorta empresa o cargo.`);
+    return;
   }
 
   const ndef = new NDEFReader();
 
-  // MIME text/plain: sin prefijo de idioma (más fiable que recordType "text")
-  await ndef.write({
-    records: [
-      {
-        recordType: 'mime',
-        mediaType: NFC_MIME_TYPE,
-        data: payload,
-      },
-    ],
-  });
-}
-
-export async function readNfcTagOnce(): Promise<NfcReadResult> {
-  if (!isNfcSupported()) {
-    throw new Error('Web NFC no está disponible. Usa Chrome en Android con HTTPS.');
-  }
-
-  return new Promise((resolve, reject) => {
-    const ndef = new NDEFReader();
-
-    const cleanup = () => {
-      ndef.removeEventListener('reading', onReading);
-      ndef.removeEventListener('readingerror', onReadingError);
-    };
-
-    const onReading = (event: NDEFReadingEvent) => {
-      cleanup();
-      resolve(parseNfcMessage(event.message));
-    };
-
-    const onReadingError = () => {
-      cleanup();
-      reject(new Error('Error al leer la etiqueta. Mantén el móvil quieto y vuelve a acercar.'));
-    };
-
-    ndef.addEventListener('reading', onReading);
-    ndef.addEventListener('readingerror', onReadingError);
-
-    ndef.scan().catch((err: unknown) => {
-      cleanup();
-      const msg = err instanceof Error ? err.message : 'No se pudo iniciar el escaneo NFC';
-      reject(new Error(`${msg}. ¿Diste permiso NFC a Chrome?`));
+  ndef
+    .write({ records: buildWriteRecords(payload), overwrite: true })
+    .then(() => onSuccess())
+    .catch((err: unknown) => {
+      const msg = err instanceof Error ? err.message : 'Error desconocido';
+      onError(`Error al escribir: ${msg}. ¿Acercaste la etiqueta vacía?`);
     });
-  });
 }
 
-export async function startNfcScanSession(
+/**
+ * IMPORTANTE: llamar de forma SÍNCRONA en el onClick, sin async/await antes.
+ */
+export function beginNfcScan(
   onRead: (result: NfcReadResult) => void,
-  onError: (message: string) => void
-): Promise<(() => void) | null> {
-  if (!isNfcSupported()) {
-    onError('Web NFC no está disponible. Usa Chrome en Android con HTTPS.');
-    return null;
+  onError: (message: string) => void,
+  onStarted: () => void
+): () => void {
+  const check = getNfcDiagnostics();
+  if (!check.canUse) {
+    onError(check.reason);
+    return () => {};
   }
 
   const ndef = new NDEFReader();
   let active = true;
 
-  const handleReading = (event: NDEFReadingEvent) => {
+  ndef.onreading = (event: NDEFReadingEvent) => {
     if (!active) return;
     onRead(parseNfcMessage(event.message));
   };
 
-  const handleReadingError = () => {
+  ndef.onreadingerror = () => {
     if (!active) return;
-    onError('Se detectó la etiqueta pero falló la lectura. Intenta de nuevo más despacio.');
+    onError('Error leyendo la etiqueta. Mantén el móvil quieto 3 segundos sobre ella.');
   };
 
-  ndef.addEventListener('reading', handleReading);
-  ndef.addEventListener('readingerror', handleReadingError);
-
-  try {
-    await ndef.scan();
-  } catch (err: unknown) {
+  ndef.scan().then(onStarted).catch((err: unknown) => {
     active = false;
     const msg = err instanceof Error ? err.message : 'Error desconocido';
     onError(`No se pudo iniciar NFC: ${msg}`);
-    return null;
-  }
+  });
 
   return () => {
     active = false;
-    ndef.removeEventListener('reading', handleReading);
-    ndef.removeEventListener('readingerror', handleReadingError);
+    ndef.onreading = null;
+    ndef.onreadingerror = null;
   };
+}
+
+/** Escaneo de una sola lectura; iniciar en onClick síncrono. */
+export function beginNfcReadOnce(
+  onResult: (result: NfcReadResult) => void,
+  onError: (message: string) => void,
+  onWaiting: () => void
+): void {
+  const stop = beginNfcScan(
+    (result) => {
+      stop();
+      onResult(result);
+    },
+    (msg) => {
+      stop();
+      onError(msg);
+    },
+    onWaiting
+  );
 }
