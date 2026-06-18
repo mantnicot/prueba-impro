@@ -26,13 +26,8 @@ interface NDEFWriteOptions {
 declare class NDEFReader extends EventTarget {
   scan(): Promise<void>;
   write(options: NDEFWriteOptions): Promise<void>;
-  addEventListener(
-    type: 'reading',
-    listener: (event: NDEFReadingEvent) => void
-  ): void;
+  addEventListener(type: 'reading', listener: (event: NDEFReadingEvent) => void): void;
   addEventListener(type: 'readingerror', listener: () => void): void;
-  removeEventListener(
-    type: 'reading',
-    listener: (event: NDEFReadingEvent) => void
-  ): void;
+  removeEventListener(type: 'reading', listener: (event: NDEFReadingEvent) => void): void;
+  removeEventListener(type: 'readingerror', listener: () => void): void;
 }

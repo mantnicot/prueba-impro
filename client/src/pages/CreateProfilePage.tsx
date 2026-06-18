@@ -5,6 +5,7 @@ import {
   getNfcPayloadSize,
   isNfcSupported,
   NFC_MAX_BYTES,
+  readNfcTagOnce,
   writeNfcTag,
 } from '../utils/nfc';
 import type { Carnet } from '../types/carnet';
@@ -23,6 +24,7 @@ export function CreateProfilePage() {
   const [foto, setFoto] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [nfcLoading, setNfcLoading] = useState(false);
+  const [verifyLoading, setVerifyLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [nfcMessage, setNfcMessage] = useState<string | null>(null);
   const [carnet, setCarnet] = useState<Carnet | null>(null);
@@ -76,11 +78,35 @@ export function CreateProfilePage() {
 
     try {
       await writeNfcTag(carnet);
-      setNfcMessage('¡Carnet escrito en la etiqueta NFC! Ya puedes leerlo desde otro móvil.');
+      setNfcMessage(
+        '¡Etiqueta grabada! Pulsa "Verificar lectura" o ve a Leer NFC en otro móvil.'
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo escribir en NFC');
     } finally {
       setNfcLoading(false);
+    }
+  };
+
+  const handleVerifyRead = async () => {
+    setVerifyLoading(true);
+    setError(null);
+    setNfcMessage(null);
+
+    try {
+      setNfcMessage('Acerca la etiqueta que acabas de grabar...');
+      const result = await readNfcTagOnce();
+      if (result.carnet) {
+        setNfcMessage(`Verificación OK: se leyó ${result.carnet.nombre} ${result.carnet.apellido}`);
+      } else {
+        setError(
+          `La etiqueta respondió pero sin carnet válido. Datos: ${result.rawTexts.join(' | ') || 'vacío'}`
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Falló la verificación');
+    } finally {
+      setVerifyLoading(false);
     }
   };
 
@@ -188,14 +214,24 @@ export function CreateProfilePage() {
 
             <div className="nfc-actions">
               {isNfcSupported() ? (
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={handleWriteNfc}
-                  disabled={nfcLoading}
-                >
-                  {nfcLoading ? 'Acerca la etiqueta NFC...' : 'Escribir en etiqueta NFC'}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={handleWriteNfc}
+                    disabled={nfcLoading || verifyLoading}
+                  >
+                    {nfcLoading ? 'Acerca la etiqueta para grabar...' : 'Escribir en etiqueta NFC'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={handleVerifyRead}
+                    disabled={nfcLoading || verifyLoading}
+                  >
+                    {verifyLoading ? 'Acerca la etiqueta para verificar...' : 'Verificar lectura ahora'}
+                  </button>
+                </>
               ) : (
                 <p className="message info">
                   Web NFC solo funciona en Chrome para Android. Abre esta página en tu móvil Android

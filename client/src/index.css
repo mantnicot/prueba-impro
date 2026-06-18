@@ -512,6 +512,43 @@ input {
   }
 }
 
+.tips-list {
+  margin: 1rem 0 0;
+  padding-left: 1.2rem;
+  color: var(--muted);
+}
+
+.tips-list li + li {
+  margin-top: 0.4rem;
+}
+
+.debug-panel {
+  margin-top: 0.5rem;
+  font-size: 0.85rem;
+}
+
+.debug-panel summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.debug-panel code {
+  display: block;
+  margin-top: 0.5rem;
+  padding: 0.75rem;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.25);
+  word-break: break-all;
+  font-size: 0.75rem;
+}
+
+.debug-line {
+  display: block;
+  margin-top: 0.5rem;
+  font-size: 0.8rem;
+  opacity: 0.85;
+}
+
 @media (max-width: 900px) {
   .create-layout,
   .read-layout {
