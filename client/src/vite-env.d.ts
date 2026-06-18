@@ -12,6 +12,7 @@ interface NDEFMessage {
 }
 
 interface NDEFReadingEvent extends Event {
+  serialNumber?: string;
   message: NDEFMessage;
 }
 
@@ -27,7 +28,7 @@ interface NDEFWriteOptions {
 declare class NDEFReader extends EventTarget {
   onreading: ((event: NDEFReadingEvent) => void) | null;
   onreadingerror: ((event: Event) => void) | null;
-  scan(): Promise<void>;
+  scan(options?: { signal?: AbortSignal }): Promise<void>;
   write(options: NDEFWriteOptions & { overwrite?: boolean }): Promise<void>;
   addEventListener(type: 'reading', listener: (event: NDEFReadingEvent) => void): void;
   addEventListener(type: 'readingerror', listener: () => void): void;

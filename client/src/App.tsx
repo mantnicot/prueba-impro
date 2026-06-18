@@ -3,6 +3,7 @@ import { Layout } from './components/Layout';
 import { HomePage } from './pages/HomePage';
 import { CreateProfilePage } from './pages/CreateProfilePage';
 import { ReadNfcPage } from './pages/ReadNfcPage';
+import { NfcTestPage } from './pages/NfcTestPage';
 
 function App() {
   return (
@@ -12,6 +13,7 @@ function App() {
           <Route path="/" element={<HomePage />} />
           <Route path="/crear" element={<CreateProfilePage />} />
           <Route path="/leer" element={<ReadNfcPage />} />
+          <Route path="/probar-nfc" element={<NfcTestPage />} />
         </Route>
       </Routes>
     </BrowserRouter>

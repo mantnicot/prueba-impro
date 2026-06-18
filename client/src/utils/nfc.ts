@@ -1,6 +1,5 @@
 export const NFC_PREFIX = 'nfc-carnet:';
-
-/** Máximo recomendado para etiquetas NTAG213/215 (sin foto en la etiqueta). */
+export const NFC_TEST_TEXT = 'HOLA-NFC-TEST';
 export const NFC_MAX_BYTES = 480;
 
 export interface Carnet {
@@ -29,6 +28,12 @@ export interface NfcReadResult {
   carnet: Carnet | null;
   rawTexts: string[];
   recordTypes: string[];
+  recordCount: number;
+}
+
+export interface NfcTagEvent {
+  serialNumber: string;
+  result: NfcReadResult;
 }
 
 export interface NfcDiagnostics {
@@ -50,6 +55,10 @@ interface CompactCarnet {
   emp?: string;
   c?: string;
   ca: string;
+}
+
+function shortId(): string {
+  return crypto.randomUUID().replace(/-/g, '').slice(0, 12);
 }
 
 function toCompact(carnet: Carnet): CompactCarnet {
@@ -101,6 +110,7 @@ export function decodeNdefRecord(record: NDEFRecord): string {
     if (textStart < bytes.length) {
       return new TextDecoder(encoding).decode(bytes.subarray(textStart));
     }
+    return new TextDecoder(encoding).decode(bytes);
   }
 
   if (record.recordType === 'url') {
@@ -125,16 +135,16 @@ export function getNfcDiagnostics(): NfcDiagnostics {
 
   if (!secureContext) {
     canUse = false;
-    reason = 'Requiere HTTPS (abre la URL de Vercel, no un archivo local)';
+    reason = 'Requiere HTTPS';
   } else if (!isAndroid) {
     canUse = false;
-    reason = 'Web NFC solo funciona en Android (iPhone no soportado)';
+    reason = 'Solo Android (iPhone no soporta Web NFC)';
   } else if (!isChrome) {
     canUse = false;
-    reason = 'Abre la app con Google Chrome (no Samsung Internet ni Firefox)';
+    reason = 'Usa Google Chrome';
   } else if (!hasNdefReader) {
     canUse = false;
-    reason = 'Este Chrome no tiene Web NFC. Actualiza Chrome desde Play Store';
+    reason = 'Actualiza Chrome desde Play Store';
   }
 
   return { secureContext, hasNdefReader, isAndroid, isChrome, canUse, reason, userAgent: ua };
@@ -144,9 +154,18 @@ export function isNfcSupported(): boolean {
   return getNfcDiagnostics().canUse;
 }
 
+function assertNfcReady(): void {
+  const check = getNfcDiagnostics();
+  if (!check.canUse) throw new Error(check.reason);
+}
+
+function vibrateOnTag(): void {
+  navigator.vibrate?.([120, 60, 120]);
+}
+
 export function createCarnetLocal(payload: CreateCarnetPayload): Carnet {
   return {
-    id: crypto.randomUUID(),
+    id: shortId(),
     nombre: payload.nombre.trim(),
     apellido: payload.apellido.trim(),
     email: payload.email.trim(),
@@ -166,9 +185,8 @@ export function parseNfcPayload(raw: string): Carnet | null {
   const prefixIndex = raw.indexOf(NFC_PREFIX);
   if (prefixIndex === -1) return null;
 
-  const payload = raw.slice(prefixIndex);
   try {
-    const data = JSON.parse(payload.slice(NFC_PREFIX.length)) as CompactCarnet;
+    const data = JSON.parse(raw.slice(prefixIndex + NFC_PREFIX.length)) as CompactCarnet;
     if (!data.id || !data.n || !data.a || !data.e) return null;
     return fromCompact(data);
   } catch {
@@ -186,108 +204,90 @@ export function parseNfcMessage(message: NDEFMessage): NfcReadResult {
     if (text) rawTexts.push(text);
 
     const carnet = parseNfcPayload(text);
-    if (carnet) return { carnet, rawTexts, recordTypes };
+    if (carnet) {
+      return { carnet, rawTexts, recordTypes, recordCount: message.records.length };
+    }
   }
 
-  return { carnet: null, rawTexts, recordTypes };
+  return { carnet: null, rawTexts, recordTypes, recordCount: message.records.length };
 }
 
 export function getNfcPayloadSize(carnet: Carnet): number {
   return new TextEncoder().encode(encodeNfcPayload(carnet)).length;
 }
 
-function buildWriteRecords(payload: string) {
-  return [{ recordType: 'text' as const, data: payload }];
+/** Patrón oficial Google: async en onClick → await scan() → addEventListener */
+export async function runNfcScan(
+  callbacks: {
+    onStarted: () => void;
+    onTag: (event: NfcTagEvent) => void;
+    onError: (message: string) => void;
+  },
+  signal?: AbortSignal
+): Promise<() => void> {
+  assertNfcReady();
+
+  const ndef = new NDEFReader();
+
+  const onReading = (event: NDEFReadingEvent) => {
+    vibrateOnTag();
+    callbacks.onTag({
+      serialNumber: event.serialNumber ?? 'desconocido',
+      result: parseNfcMessage(event.message),
+    });
+  };
+
+  const onReadingError = () => {
+    callbacks.onError('readingerror: no se pudieron leer los datos. Prueba más despacio.');
+  };
+
+  ndef.addEventListener('reading', onReading);
+  ndef.addEventListener('readingerror', onReadingError);
+
+  try {
+    await ndef.scan(signal ? { signal } : undefined);
+    callbacks.onStarted();
+  } catch (err: unknown) {
+    ndef.removeEventListener('reading', onReading);
+    ndef.removeEventListener('readingerror', onReadingError);
+    const msg = err instanceof Error ? err.message : 'Error desconocido';
+    throw new Error(`scan() falló: ${msg}`);
+  }
+
+  return () => {
+    ndef.removeEventListener('reading', onReading);
+    ndef.removeEventListener('readingerror', onReadingError);
+  };
 }
 
-/**
- * IMPORTANTE: debe llamarse de forma SÍNCRONA dentro del onClick del botón.
- * Chrome pierde el permiso si hay await/setState antes de scan() o write().
- */
-export function beginNfcWrite(
-  carnet: Carnet,
-  onSuccess: () => void,
-  onError: (message: string) => void
-): void {
-  const check = getNfcDiagnostics();
-  if (!check.canUse) {
-    onError(check.reason);
-    return;
-  }
+/** Patrón oficial Google: async en onClick → await write() */
+export async function writeNfcTag(carnet: Carnet): Promise<void> {
+  assertNfcReady();
 
   const payload = encodeNfcPayload(carnet);
   const size = new TextEncoder().encode(payload).length;
   if (size > NFC_MAX_BYTES) {
-    onError(`Datos demasiado grandes (${size} bytes). Acorta empresa o cargo.`);
-    return;
+    throw new Error(`Datos demasiado grandes (${size} bytes).`);
   }
 
   const ndef = new NDEFReader();
-
-  ndef
-    .write({ records: buildWriteRecords(payload), overwrite: true })
-    .then(() => onSuccess())
-    .catch((err: unknown) => {
-      const msg = err instanceof Error ? err.message : 'Error desconocido';
-      onError(`Error al escribir: ${msg}. ¿Acercaste la etiqueta vacía?`);
-    });
-}
-
-/**
- * IMPORTANTE: llamar de forma SÍNCRONA en el onClick, sin async/await antes.
- */
-export function beginNfcScan(
-  onRead: (result: NfcReadResult) => void,
-  onError: (message: string) => void,
-  onStarted: () => void
-): () => void {
-  const check = getNfcDiagnostics();
-  if (!check.canUse) {
-    onError(check.reason);
-    return () => {};
-  }
-
-  const ndef = new NDEFReader();
-  let active = true;
-
-  ndef.onreading = (event: NDEFReadingEvent) => {
-    if (!active) return;
-    onRead(parseNfcMessage(event.message));
-  };
-
-  ndef.onreadingerror = () => {
-    if (!active) return;
-    onError('Error leyendo la etiqueta. Mantén el móvil quieto 3 segundos sobre ella.');
-  };
-
-  ndef.scan().then(onStarted).catch((err: unknown) => {
-    active = false;
-    const msg = err instanceof Error ? err.message : 'Error desconocido';
-    onError(`No se pudo iniciar NFC: ${msg}`);
+  await ndef.write({
+    records: [{ recordType: 'text', data: payload }],
   });
-
-  return () => {
-    active = false;
-    ndef.onreading = null;
-    ndef.onreadingerror = null;
-  };
 }
 
-/** Escaneo de una sola lectura; iniciar en onClick síncrono. */
-export function beginNfcReadOnce(
-  onResult: (result: NfcReadResult) => void,
-  onError: (message: string) => void,
-  onWaiting: () => void
-): void {
-  const stop = beginNfcScan(
-    (result) => {
-      stop();
-      onResult(result);
-    },
-    (msg) => {
-      stop();
-      onError(msg);
-    },
-    onWaiting
-  );
+export async function writeNfcTestTag(): Promise<void> {
+  assertNfcReady();
+  const ndef = new NDEFReader();
+  await ndef.write({
+    records: [{ recordType: 'text', data: NFC_TEST_TEXT }],
+  });
+}
+
+export async function writeNfcRawText(text: string): Promise<void> {
+  assertNfcReady();
+  const ndef = new NDEFReader();
+  await ndef.write({
+    records: [{ recordType: 'text', data: text }],
+  });
 }

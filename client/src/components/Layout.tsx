@@ -23,6 +23,9 @@ export function Layout() {
           <Link to="/leer" className={isActive('/leer') ? 'active' : ''}>
             Leer NFC
           </Link>
+          <Link to="/probar-nfc" className={isActive('/probar-nfc') ? 'active' : ''}>
+            Probar NFC
+          </Link>
         </nav>
       </header>
 

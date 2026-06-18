@@ -582,6 +582,29 @@ input {
   margin-top: 0.5rem;
 }
 
+.log-panel {
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 0.75rem;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.2);
+}
+
+.log-line {
+  margin: 0.25rem 0;
+  font-size: 0.85rem;
+  font-family: monospace;
+  word-break: break-all;
+}
+
+.test-panel h3 {
+  margin: 1.25rem 0 0.5rem;
+}
+
+.test-panel h3:first-child {
+  margin-top: 0;
+}
+
 @media (max-width: 900px) {
   .create-layout,
   .read-layout {
